@@ -60,11 +60,15 @@ export async function inspect(input, scratch) {
         artifact_bytes: null, native_started: false, workspace_created: false });
       continue;
     }
-    assert.equal(task.state, 'SUCCEEDED');
+    assert.equal(task.state, assignment?.cancelled ? 'CANCELLED' : 'SUCCEEDED');
     assert.equal(report.state, task.state);
     assert.equal(report.run_id, task.run_id);
-    assert.equal(report.exit_code, 0);
-    assert.ok(!report.error_kind && !task.error && !report.capture.native_failure);
+    if (assignment?.cancelled) {
+      assert.equal(report.error_kind, 'cancelled');
+    } else {
+      assert.equal(report.exit_code, 0);
+      assert.ok(!report.error_kind && !task.error && !report.capture.native_failure);
+    }
     assert.equal(report.cleanup.action, 'reclaimed');
     assert.equal(report.cleanup.run_id, task.run_id);
     assert.equal(report.cleanup.workspace_id, report.workspace_id);
@@ -93,6 +97,32 @@ export async function inspect(input, scratch) {
     const native = jsonl(contents.get('stdout'));
     const normalized = jsonl(contents.get('events')).map(record => record.event).filter(Boolean);
     const terminal = native.filter(event => event.type === 'agent_end' && event.isTerminal === true);
+    if (assignment?.cancelled) {
+      const starts = native.filter(event => event.type === 'tool_execution_start');
+      const ends = native.filter(event => event.type === 'tool_execution_end');
+      assert.deepEqual(starts.map(event => event.toolName), ['bash']);
+      assert.ok(ends.length <= 1 && ends.every(event => event.toolName === 'bash'));
+      assert.ok(!native.some(event => JSON.stringify(event).includes('FABRIC_SKILL_WITNESS_BEGIN')),
+        'Cancelled held worker produced a measurement witness');
+      assert.ok(!normalized.some(event => event.type === 'completed' && event.success === true));
+      assert.ok(terminal.every(event => event.messages.filter(message => message.role === 'assistant')
+        .at(-1)?.stopReason !== 'stop'), 'Cancelled held worker fabricated a normal completion');
+      assert.equal(manifest.stop_reason, 'cancelled');
+      assert.equal(contents.get('tracked_patch').toString().trim(), '', 'Cancelled worker changed tracked files');
+      assert.equal(contents.get('untracked_paths').toString().trim(), '', 'Cancelled worker created untracked output');
+      const gate = assignment.batch ? join(expected.gate, `batch-${assignment.batch}`) : expected.gate;
+      const started = JSON.parse(await readFile(join(gate, `${task.task_id}.started.json`), 'utf8'));
+      assert.equal(started.task, task.task_id); assert.equal(started.cwd, report.workspace_path);
+      await assert.rejects(stat(join(gate, 'release.json')), { code: 'ENOENT' });
+      assert.throws(() => process.kill(started.pid, 0), { code: 'ESRCH' });
+      rows.push({ task: task.task_id, run_id: task.run_id, ...lineage, transport: task.state,
+        claimed_status: null, admitted: false, status: 'BLOCKED', reason: 'cancelled', artifact_bytes: null,
+        native_started: true, workspace_reclaimed: true, capture: report.capture,
+        native_capture: { terminal_agent_ends: terminal.length, tool_starts: starts.map(event => event.toolName),
+          tool_ends: ends.map(event => ({ tool: event.toolName, is_error: event.isError === true })) },
+        artifacts: task.artifacts.map(({ kind, relative_path, sha256, size_bytes }) => ({ kind, relative_path, sha256, size_bytes })) });
+      continue;
+    }
     assert.equal(terminal.length, 1, 'No unique real native terminal result');
     assert.equal(terminal[0].messages.filter(message => message.role === 'assistant').at(-1)?.stopReason, 'stop');
     const starts = native.filter(event => event.type === 'tool_execution_start');
