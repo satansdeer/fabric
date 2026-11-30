@@ -53,7 +53,7 @@ native transcripts or configuration databases.
 
 ### Executable swarm scenarios
 
-The runner exercises the following twelve scenarios through actual skill
+The runner exercises the following fifteen scenarios through actual skill
 expansion, adapter reads, typed Fabric tools and native workers:
 
 | Scenarios | Required evidence |
@@ -65,11 +65,16 @@ expansion, adapter reads, typed Fabric tools and native workers:
 | `coverage-complete`, `coverage-replacement` | Freeze four slots; fill all four with independently valid evidence, retaining a rejected attempt when one authorized replacement repairs it. |
 | `coverage-second-miss`, `coverage-no-retry` | Retain the four-slot denominator and explicit INCOMPLETE when retry authority is exhausted or absent. |
 | `coverage-budget-failed-start` | Real pre-native storage-admission failures consume the same total submitted-attempt budget across batches; exhaustion prevents another dispatch. |
+| `cancel-survivor` | Cancel one owned batch while an independently owned survivor remains live; retain the cancellation and independently admit the survivor. Repeated cancellation returns `already_terminal` with `acknowledged:false`. |
+| `cancel-coverage-gap` | Cancellation cannot shrink the frozen two-slot denominator: retain the cancelled attempt and INCOMPLETE with the missing slot, without retry authority. |
+| `cancel-invalid-handle` | A real unknown-handle cancellation error leaves both live owned batches intact; both subsequently produce independently checked output. This is not an ownership/authentication test. |
 
 Owned runs must terminate, launched workers must be reclaimed and the source
 checkout must remain unchanged. Failed starts must retain their actual error
-without inventing a native launch or workspace. Only a zero runner exit establishes
-a pass for these cases; it does not accept the rest of the matrix below.
+without inventing a native launch or workspace. Cancelled workers retain their
+actual partial capture, not an invented successful native completion or artifact.
+Only a zero runner exit establishes a pass for these cases; it does not accept
+the rest of the matrix below.
 
 The earlier `scripted-provider-smoke.mjs` remains the focused native-wire check
 for text, tool continuation, API failure, incomplete stream and cancellation. It
@@ -80,7 +85,7 @@ does not by itself accept a skill workflow.
 The [existing RT01–RT18 ledger](https://github.com/satansdeer/om-pstack/issues/1#issuecomment-7088462949)
 retains its historical pins and accepted scope. The following are executable
 scenario obligations at the pin above, not a reset or automatic promotion of
-historical evidence. The twelve cases above cover the listed swarm behaviors;
+historical evidence. The fifteen cases above cover the listed swarm behaviors;
 other variants remain **pending**, in the dependency order shown.
 
 Source notation, relative to the consumer checkout:
@@ -100,7 +105,7 @@ Source notation, relative to the consumer checkout:
 | 2 — RT09 provenance/method | `S/swarm`, `A`, `scripts/witness.py`, `README.md` | Requested and independently observed full source SHAs agree; sample count, unit and order actually match the prescribed method. | Reject wrong/short/missing SHA, substituted plugin/upstream identity, wrong count/order or self-report-only proof despite exit zero. First slice covers wrong source/method; remaining variants and full argv witness are pending. |
 | 2 — RT10 outcomes/evidence | `S/swarm`, `A` | Preserve PASS/ISSUES/BLOCKED, failed start, nonzero exit and cancellation; verify artifact bytes/hash, patch restore, base and reclaim. | Missing/truncated evidence cannot pass. Attempt lineage survives retry. Existing worker-wire smoke covers some lifecycle paths, not this entire consumer contract. Attempt budgets are not billing enforcement. |
 | 3 — RT06 useful controller work | `S/swarm`, `P/autopilot-full`, `A` | Save early handles; while workers are gated the controller performs an independent real check, then consumes results. | Blocking spawn, polling-only controller work or obeying progress as instructions fails. `triggerTurn:false` progress is not future idle wake. |
-| 3 — RT07 cancel/survivor | `S/swarm`, `P/pause-safely`, `A` | Cancel an owned loser; a survivor continues and produces independently checked output. | Invalid/unowned cancellation leaves unrelated work intact. `fabric_cancel` is batch-scoped: use separate owned batches when needed, never cancel the survivor to fit the API. |
+| 3 — RT07 cancel/survivor | `S/swarm`, `P/pause-safely`, `A` | Executable cases cancel an owned loser, preserve its outcome and independently verify the surviving worker; cancellation leaves a fixed coverage gap when its slot is required. | Unknown-handle cancellation leaves both live batches intact; repeat cancellation is idempotent. Consumer `fabric_cancel` is batch-scoped: separate owned batches protect the survivor. Unowned/recovery cases and the full pause/checkpoint/resume playbook remain pending. |
 | 3 — RT08 reconnect | `A`, `S/swarm`, `P/autopilot-full` | Disconnect the fixture controller during active work; fresh controller collects the same durable run and artifacts without resubmission. | Interrupted/uncertain work remains honestly uncertain; no replay or fabricated success. Manager-crash recovery is separate from controller reconnect and native conversation resume. |
 | 4 — RT05 model identity | `S/setup-pstack`, `S/swarm`, `S/arena`, `A` | Read actual catalog/config; preserve requested identity and independently observe model API requests. Omitted model uses worker-harness native default. Setup is idempotent. | Unknown IDs or required unsupported model/effort controls block; no guessed vendors or suffix conversion. Typed spawn has no effort field. Synthetic IDs establish routing, not external model diversity or actual reasoning effort. |
 | 5 — RT11 panels/review/Eval | `S/arena`, `S/interrogate`, `S/show-me-your-work`, `P/eval` | One seat per configured entry including aliases; ≥2 arena survivors; common task/private rubric; all outputs read; declared judge order; independently verified synthesis. Eval preserves blinding/read traces; interrogate reproduces and deduplicates roots without fixing. | Fewer than two candidates blocks; unknown vendor stays unknown. Hidden rubric/model labels must not leak. Synthetic seats prove accounting/control flow, not real cross-vendor independence or review quality. |

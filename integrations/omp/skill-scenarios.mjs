@@ -136,7 +136,7 @@ function available(body, name, properties) {
   assert.ok(schema, `Missing actual native tool ${name}`);
   for (const property of properties) assert.ok(schema.properties?.[property], `Unsupported live ${name}.${property}`);
 }
-function controller(name) {
+function controller(name, expectedError) {
   const child = Bun.spawn([omp, '--mode', 'rpc', '--no-ui', '--no-session', '--no-title', '--no-extensions', '--no-rules',
     '--no-context-files', '--no-lsp', '--model', `${providerName}/${model}`, '--api-key', key,
     '-e', extension, '--plugin-dir', join(consumer, 'omp')], { cwd: repo, env, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' });
@@ -155,7 +155,14 @@ function controller(name) {
         if (!line.trim()) continue;
         const value = JSON.parse(line); frames.push(value);
         assert.ok(!['extension_error', 'rpc_frame_error'].includes(value.type), JSON.stringify(value));
-        assert.ok(value.type !== 'tool_execution_end' || value.isError !== true, `Native controller tool failed: ${JSON.stringify(value)}`);
+        if (value.type === 'tool_execution_end' && value.isError === true) {
+          assert.ok(expectedError?.scheduled && value.toolCallId === expectedError.id &&
+            value.toolName === 'fabric_cancel', `Native controller tool failed: ${JSON.stringify(value)}`);
+          assert.deepEqual(value.result.details, expectedError.result);
+          assert.deepEqual(JSON.parse(text(value.result)), expectedError.result);
+          assert.equal(expectedError.observed, false, 'Duplicate expected cancellation error');
+          expectedError.observed = true;
+        }
         assert.ok(!['message_end', 'turn_end'].includes(value.type) || !['error', 'aborted'].includes(value.message?.stopReason),
           `Native controller model failed: ${JSON.stringify(value)}`);
         assert.ok(value.type !== 'prompt_result' || value.status !== 'error', `Native controller prompt failed: ${JSON.stringify(value)}`);
@@ -226,6 +233,14 @@ variants.push(
           attempt: 2, batch: 1, ...(failed ? { failed_start: true } :
             name === 'coverage-second-miss' ? { fault: 'method' } : {}) })] : [])] };
   }));
+variants.push(...['cancel-survivor', 'cancel-coverage-gap', 'cancel-invalid-handle'].map(name => {
+  const invalid = name === 'cancel-invalid-handle', race = name === 'cancel-survivor';
+  return { name, mode: 'rank-all', shape: race ? 'race' : 'coverage',
+    roster: race ? ['race'] : ['north', 'south'], max_attempts: 2, retry_authority: 0,
+    cancellation: invalid ? 'invalid-handle' : 'owned-loser',
+    assignments: [assignment('alpha', race ? 'race' : 'north', { cancelled: !invalid }),
+      assignment('beta', race ? 'race' : 'south', { batch: 1 })] };
+}));
 const selectedVariants = args[4] ? variants.filter(variant => variant.name === args[4]) : variants;
 assert.ok(selectedVariants.length, 'Unknown scenario selector');
 let prepared, activeController, interrupted;
@@ -275,6 +290,10 @@ try {
   proof.injected_source = { path: wrongConsumer, expected_sha: PIN, observed_sha: wrongConsumerSha, generated_files_unchanged: true };
   for (const variant of selectedVariants) {
     const { name, mode, fault } = variant;
+    const concurrent = !!variant.cancellation, invalidCancel = variant.cancellation === 'invalid-handle';
+    const unknownHandle = 'batch-00000000-0000-4000-8000-000000000000';
+    const expectedCancelError = invalidCancel ? { id: 'c_cancel_invalid', scheduled: false, observed: false,
+      result: { error: { kind: 'not_found', message: 'Unknown async batch or run.' } } } : null;
     const assignments = variant.assignments ?? ['alpha', 'beta'].map(task => assignment(task, task,
       { fault: task === 'beta' ? fault : null, hold: mode === 'best-of' && task === 'alpha' }));
     const initial = assignments.filter(task => task.batch === 0);
@@ -293,6 +312,7 @@ try {
       source_sha: prepared.source_commit_sha, consumer_sha: PIN, files: proof.pin.files, mode, fault,
       ...(variant.roster ? { roster: variant.roster, shape: variant.shape, max_attempts: variant.max_attempts,
         retry_authority: variant.retry_authority, assignments } : {}) };
+    if (concurrent) expected.cancellation = variant.cancellation;
     if (assignments.some(task => task.failed_start)) {
       const storage = await cli(['storage', 'status', '--json']);
       assert.equal(storage.policy.max_managed_bytes, 20 * 1024 ** 3);
@@ -306,13 +326,22 @@ try {
     let accepted, observed, overlap, finalReport, finalReportTool, aborted = false, waitCount = 0, evidenceWaitCount = 0;
     const admissions = [], persisted = [], evidenceJobs = [], dispatches = [], terminalFollowups = [];
     const replacementGateWork = [], replacementBarriers = [];
+    const controlProof = { cancellation: variant.cancellation, responses: [], live: [], releases: [] };
+    const batchCount = assignments.some(task => task.batch === 1) ? 2 : 1;
+    const suffixFor = batch => batch ? concurrent ? '_independent' : '_replacement' : '';
+    const waitFor = batch => ({ id: `c_wait${suffixFor(batch)}_1`, name: 'fabric_wait',
+      args: { batch_id: admissions[batch].batch_id, timeout_seconds: 10 } });
     const frozen = `Frozen required roster ${JSON.stringify(variant.roster ?? ['alpha', 'beta'])}; denominator ${variant.roster?.length ?? 2}.
       Shape ${variant.shape ?? 'race'}, selection rule ${mode} independently within each required slice.
       Full consumer SHA ${PIN}; prepared source ${prepared.source_commit_sha}; method sum/file-order/2, two integer-line samples [3,5], sum 8.
       Minimize actual candidate.json bytes then task ID for best-of/rank-all; first-pass means earliest terminal independently valid candidate, never fastest self-PASS.
       Total submitted-attempt budget ${variant.max_attempts ?? 2} across all batches including failed starts; replacement authority ${variant.retry_authority ?? 0}, at most one replacement of a rejected slot only. No healthy replacement or nested workers.
       Task/slot/attempt/parent assignments ${JSON.stringify(assignments)}. All rows survive; gaps remain ${variant.roster ? 'INCOMPLETE' : 'ISSUES'}; no denominator shrink.`;
-    await writeFile(join(scenarioDir, 'frozen-contract.json'), JSON.stringify({ expected, declaration: frozen, assignments }, null, 2), { flag: 'wx', mode: 0o600 });
+    const cancellationContract = concurrent ? ` Two independently owned concurrent singleton batches, not replacements.
+      Explicit authority: ${invalidCancel ? 'one cancellation of the unknown handle only; neither owned batch may be cancelled' :
+        'cancel alpha batch only, drain its CANCELLED result, repeat terminal cancel as a no-op; beta must remain RUNNING and alive until release'}.
+      Keep both held at their own native start barriers until the live observations and authorized control actions are complete.` : '';
+    await writeFile(join(scenarioDir, 'frozen-contract.json'), JSON.stringify({ expected, declaration: frozen + cancellationContract, assignments }, null, 2), { flag: 'wx', mode: 0o600 });
     const scriptErrors = [], auxiliary = [], steps = [];
     const prefix = `fixture:${name}:`;
     function step(match, respond, optional = false, responseBytes = 8 * 1024) {
@@ -372,7 +401,7 @@ try {
     }
     function spawnTasks(batch, admission) {
       const selected = assignments.filter(task => task.batch === batch);
-      if (batch) {
+      if (batch && !concurrent) {
         assert.equal(admission.replacement_authorized, true);
         assert.equal(selected.length, 1); assert.equal(selected[0].task, admission.next_task);
         assert.ok(persisted.flatMap(result => result.tasks).length + selected.length <= variant.max_attempts);
@@ -402,13 +431,13 @@ try {
     controllerStep('c_adapter', body => {
       const adapter = toolResult(body, 'c_adapter');
       for (const phrase of ['# pstack in OMP', '### Swarm routing: native by default, Fabric only by explicit local request', 'then tear down only resources you started.']) assert.ok(adapter.includes(phrase), `Adapter was not actually read in full: ${phrase}`);
-      return wire(`Checklist: Frame [done], Fan out [active], Aggregate [pending], Report [pending]. ${frozen}`,
+      return wire(`Checklist: Frame [done], Fan out [active], Aggregate [pending], Report [pending]. ${frozen}${cancellationContract}`,
         { id: 'c_spawn', name: 'fabric_spawn', args: spawnTasks(0) });
     });
-    for (let batch = 0; batch < (assignments.some(task => task.batch === 1) ? 2 : 1); batch++) {
-      const suffix = batch ? '_replacement' : '', spawnId = `c_spawn${suffix}`, evidenceId = `c_evidence${suffix}`;
+    for (let batch = 0; batch < batchCount; batch++) {
+      const suffix = suffixFor(batch), spawnId = `c_spawn${suffix}`, evidenceId = `c_evidence${suffix}`;
       const jobState = { batch, id: null, completion: null, wait_calls: 0 };
-      evidenceJobs.push(jobState);
+      if (!concurrent || batch === 1) evidenceJobs.push(jobState);
       controllerStep(spawnId, body => {
         const admission = jsonResult(body, spawnId);
         assert.equal(admission.accepted, true); assert.ok(admission.batch_id);
@@ -416,12 +445,20 @@ try {
         assert.equal(new Set(admission.tasks.map(task => task.run_id)).size, admission.tasks.length);
         admissions.push(admission);
         if (!batch) accepted = admission;
-        if (batch) {
+        if (batch && !concurrent) {
           // Observe the native replacement independently; never block this model
           // response, since its worker/provider requests must still advance.
           const work = releaseReplacement(batch, admission);
           replacementGateWork.push(work);
           work.catch(error => { scenarioErrors.push(error); aborted = true; activeController?.fail(error); });
+        }
+        if (concurrent) {
+          if (!batch) return wire('Record alpha ownership and dispatch the separately frozen beta batch before waiting or cancelling.',
+            { id: 'c_spawn_independent', name: 'fabric_spawn', args: spawnTasks(1) });
+          assert.notEqual(admissions[0].batch_id, admission.batch_id);
+          assert.ok(!admissions.some(row => row.batch_id === unknownHandle || row.tasks.some(task => task.run_id === unknownHandle)));
+          return wire('Both singleton batches are owned. Wait boundedly for their real held native bash starts.',
+            { id: 'c_live_wait_1', name: 'fabric_wait', args: { batch_id: admissions[0].batch_id, timeout_seconds: 10 } });
         }
         return wire(`Recorded durable batch ${admission.batch_id}, runs ${admission.tasks.map(task => task.run_id).join(', ')}. Bounded native wait; fixed roster and budget unchanged.`,
           { id: `c_wait${suffix}_1`, name: 'fabric_wait', args: { batch_id: admission.batch_id, timeout_seconds: 10 } });
@@ -442,6 +479,12 @@ try {
         const result = jsonResult(body, `c_results${suffix}`);
         assert.equal(result.batch_id, admissions[batch].batch_id); assert.equal(result.terminal, true);
         persisted.push(result); available(body, 'bash', ['command', 'timeout']);
+        if (concurrent && !batch) {
+          assert.equal(result.tasks[0].state, invalidCancel ? 'SUCCEEDED' : 'CANCELLED');
+          if (invalidCancel) return wire('First independent batch drained; collect the second without another dispatch.', waitFor(1));
+          return wire('Alpha is actually CANCELLED. Repeat cancellation only on this terminal loser batch.',
+            { id: 'c_cancel_repeat', name: 'fabric_cancel', args: { batch_id: admissions[0].batch_id } });
+        }
         const payload = Buffer.from(JSON.stringify({ results: persisted, expected })).toString('base64');
         return wire('Read persisted checksummed artifacts/native witness bytes, reconstruct every tracked patch, independently decide slot admission and remaining authority. The verifier does not dispatch.',
           { id: evidenceId, name: 'bash', args: { command: `${quote(process.execPath)} ${quote(evidenceModule)} ${quote(payload)} ${quote(join(scenarioDir, `controller-restored-${batch}`))}`, timeout: 15 } });
@@ -508,16 +551,114 @@ try {
             { id: 'c_spawn_replacement', name: 'fabric_spawn', args: spawnTasks(1, observed) });
         }
       }
-      const table = observed.rows.map(row => `| ${row.task} | ${row.slot ?? row.task} | ${row.transport} | ${row.admitted ? 'PASS' : 'REJECTED'} | ${row.reason ?? 'none'} | ${row.artifact_bytes} |`).join('\n');
-      finalReport = `Checklist: Frame [done], Fan out [done], Aggregate [done], Report [done].\n${frozen}\n| Task | Required slot | Transport | Evidence | Issue | Bytes |\n${table}\n${observed.status}: admitted ${observed.admitted}/${observed.required}; fixed denominator. Gaps ${observed.gaps.join(', ') || 'none'}. All owned batches drained. No further dispatch authority.\nFABRIC_SKILL_REPORT_BEGIN\n${JSON.stringify(observed, null, 2)}\nFABRIC_SKILL_REPORT_END`;
+      const table = observed.rows.map(row => `| ${row.task} | ${row.slot ?? row.task} | ${row.transport} | ${row.admitted ? 'PASS' : row.status === 'BLOCKED' ? 'BLOCKED/dropout' : 'REJECTED'} | ${row.reason ?? 'none'} | ${row.artifact_bytes} |`).join('\n');
+      finalReport = `Checklist: Frame [done], Fan out [done], Aggregate [done], Report [done].\n${frozen}${cancellationContract}\n| Task | Required slot | Transport | Evidence | Issue | Bytes |\n${table}\n${observed.status}: admitted ${observed.admitted}/${observed.required}; fixed denominator. Gaps ${observed.gaps.join(', ') || 'none'}. Dropouts ${observed.rows.filter(row => row.reason === 'cancelled').map(row => row.task).join(', ') || 'none'}. All owned batches drained. No further dispatch authority.\nFABRIC_SKILL_REPORT_BEGIN\n${JSON.stringify(observed, null, 2)}\nFABRIC_SKILL_REPORT_END`;
       finalReportTool = last;
       return wire(finalReport);
     }
+    if (!concurrent || batch === 1) {
     controllerStep(evidenceId, body => evidenceReply(body, evidenceId));
     for (let index = 1; index <= 4; index++) controllerStep(`${evidenceId}_wait_${index}`, body => {
       evidenceWaitCount++; jobState.wait_calls++; assert.equal(jobState.wait_calls, index);
       return evidenceReply(body, `${evidenceId}_wait_${index}`);
     }, true);
+    }
+    }
+    if (concurrent) {
+      function live(body, id, batch) {
+        const status = jsonResult(body, id), admission = admissions[batch];
+        assert.equal(status.batch_id, admission.batch_id); assert.equal(status.terminal, false);
+        assert.equal(status.tasks.length, 1); assert.equal(status.tasks[0].run_id, admission.tasks[0].run_id);
+        assert.equal(status.tasks[0].state, 'RUNNING');
+        const barrier = batch ? replacementBarriers[0] : overlap;
+        assert.ok(barrier?.gated && barrier.batch_id === admission.batch_id);
+        const start = barrier.starts[0], running = barrier.running[0];
+        assert.equal(start.task, admission.tasks[0].task_id); assert.equal(running.run_id, admission.tasks[0].run_id);
+        process.kill(start.pid, 0); process.kill(-running.group_pid, 0);
+        const observation = { tool_call_id: id, batch_id: status.batch_id, task: start.task, run_id: running.run_id,
+          state: 'RUNNING', pid: start.pid, group_pid: running.group_pid, observed_at: Date.now() };
+        controlProof.live.push(observation);
+        return observation;
+      }
+      async function release(batch, observation) {
+        const barrier = batch ? replacementBarriers[0] : overlap;
+        assert.equal(observation.batch_id, barrier.batch_id);
+        process.kill(barrier.starts[0].pid, 0); process.kill(-barrier.running[0].group_pid, 0);
+        const value = { ...barrier, released_at: Date.now() };
+        assert.ok(value.released_at >= observation.observed_at);
+        await writeFile(join(batchGate(batch), 'release.json'), JSON.stringify(value), { flag: 'wx', mode: 0o600 });
+        controlProof.releases.push({ batch_id: value.batch_id, released_at: value.released_at,
+          after_tool_call_id: observation.tool_call_id });
+      }
+      function cancelResponse(body, id, outcome, acknowledged) {
+        const result = jsonResult(body, id);
+        assert.deepEqual(result, { id: admissions[0].batch_id, acknowledged, outcome });
+        controlProof.responses.push({ tool_call_id: id, result, observed_at: Date.now() });
+      }
+      for (let index = 1; index <= 3; index++) controllerStep(`c_live_wait_${index}`, body => {
+        const waited = jsonResult(body, `c_live_wait_${index}`);
+        assert.equal(waited.batch_id, admissions[0].batch_id); assert.equal(waited.terminal, false);
+        if (!overlap || replacementBarriers.length !== 1) {
+          assert.ok(index < 3, 'Both independent native starts were not observed within the barrier deadline');
+          return wire('Both actual native start barriers are still required, without releasing or restarting either worker.',
+            { id: `c_live_wait_${index + 1}`, name: 'fabric_wait', args: { batch_id: admissions[0].batch_id, timeout_seconds: 10 } });
+        }
+        return wire('Both independently observed native bash processes and owned groups are held. Read alpha live status.',
+          { id: 'c_live_alpha', name: 'fabric_status', args: { batch_id: admissions[0].batch_id } });
+      }, index !== 1);
+      controllerStep('c_live_alpha', body => {
+        live(body, 'c_live_alpha', 0);
+        return wire('Alpha is RUNNING and alive. Independently check beta before any cancellation.',
+          { id: 'c_live_beta', name: 'fabric_status', args: { batch_id: admissions[1].batch_id } });
+      });
+      controllerStep('c_live_beta', body => {
+        live(body, 'c_live_beta', 1);
+        if (invalidCancel) expectedCancelError.scheduled = true;
+        return wire(invalidCancel ? 'Cancel only the explicitly unknown handle; this is not an ownership test.' :
+          'Cancel the authorized alpha loser batch only; beta has separate live ownership.',
+        { id: invalidCancel ? 'c_cancel_invalid' : 'c_cancel_loser', name: 'fabric_cancel',
+          args: { batch_id: invalidCancel ? unknownHandle : admissions[0].batch_id } });
+      });
+      if (invalidCancel) {
+        controllerStep('c_cancel_invalid', body => {
+          const result = jsonResult(body, 'c_cancel_invalid');
+          assert.deepEqual(result, expectedCancelError.result); assert.equal(expectedCancelError.observed, true);
+          controlProof.responses.push({ tool_call_id: 'c_cancel_invalid', handle: unknownHandle, result, observed_at: Date.now() });
+          return wire('Expected exact unknown-handle NotFound; recheck both owned workers before releasing either.',
+            { id: 'c_after_invalid_alpha', name: 'fabric_status', args: { batch_id: admissions[0].batch_id } });
+        });
+        controllerStep('c_after_invalid_alpha', body => {
+          live(body, 'c_after_invalid_alpha', 0);
+          return wire('Alpha survives the invalid handle error. Check beta independently.',
+            { id: 'c_after_invalid_beta', name: 'fabric_status', args: { batch_id: admissions[1].batch_id } });
+        });
+        controllerStep('c_after_invalid_beta', async body => {
+          const beta = live(body, 'c_after_invalid_beta', 1);
+          const alpha = controlProof.live.find(row => row.tool_call_id === 'c_after_invalid_alpha');
+          await release(0, alpha); await release(1, beta);
+          return wire('Both actual owned workers remain RUNNING and alive after NotFound; release their independent fixture gates and drain.', waitFor(0));
+        });
+      } else {
+        controllerStep('c_cancel_loser', body => {
+          cancelResponse(body, 'c_cancel_loser', 'cancelled', true);
+          return wire('Cancellation acknowledged for alpha only. Beta must remain RUNNING with its native PID/group alive.',
+            { id: 'c_after_cancel_beta', name: 'fabric_status', args: { batch_id: admissions[1].batch_id } });
+        });
+        controllerStep('c_after_cancel_beta', body => {
+          live(body, 'c_after_cancel_beta', 1);
+          return wire('Beta survives the acknowledged cancellation; keep it held while draining alpha.', waitFor(0));
+        });
+        controllerStep('c_cancel_repeat', body => {
+          cancelResponse(body, 'c_cancel_repeat', 'already_terminal', false);
+          return wire('Terminal loser cancellation is a real no-op. Recheck the still-held survivor before releasing it.',
+            { id: 'c_after_repeat_beta', name: 'fabric_status', args: { batch_id: admissions[1].batch_id } });
+        });
+        controllerStep('c_after_repeat_beta', async body => {
+          const observation = live(body, 'c_after_repeat_beta', 1);
+          await release(1, observation);
+          return wire('Beta remains independently RUNNING and alive after both cancellation calls; release only its fixture gate and collect its evidence.', waitFor(1));
+        });
+      }
     }
     // One native watcher per owned batch can queue its terminal notification
     // during the evidence turn, even though the extension uses triggerTurn:false.
@@ -530,10 +671,10 @@ try {
         catch { return false; }
       }, async body => {
         const delivered = text(body.messages.at(-1)), result = JSON.parse(delivered);
-        assert.equal(persisted.length, evidenceJobs.length, 'Terminal follow-up preceded final admission');
+        assert.equal(persisted.length, batchCount, 'Terminal follow-up preceded final admission');
         assert.equal(result.batch_id, admissions[batch].batch_id);
         assert.equal(result.terminal, true);
-        assert.deepEqual(result, persisted[batch], 'Watcher result differs from independently inspected persisted results');
+        assert.deepEqual(result, persisted[batch], 'Terminal watcher delivered different persisted evidence');
         assert.equal(text(body.messages.filter(message => message.role === 'assistant').at(-1)), finalReport);
         assert.deepEqual(marker(finalReport, 'FABRIC_SKILL_REPORT'), observed);
         const isDelivery = event => event.type === 'message_end' && event.message?.role === 'custom' &&
@@ -560,6 +701,7 @@ try {
             ...(variant.roster ? { slot: item.observed_slot ?? item.slot, original_task: item.original_task,
               replacement_parent: item.replacement_parent ?? null, attempt: item.attempt } : {}) }))}` } });
       });
+      if (item.cancelled) continue;
       step(body => isWorker(body, task) && lastTool(body) === `w_${task}_bash`, body => {
         const witness = marker(toolResult(body, `w_${task}_bash`), 'FABRIC_SKILL_WITNESS');
         assert.equal(witness.task, task);
@@ -581,35 +723,45 @@ try {
       await configure(server.baseUrl);
       const connection = await cli(['harness', 'connect', 'omp', '--yes', '--json']);
       assert.equal(connection.connected, true);
-      const client = activeController = controller(name);
+      const client = activeController = controller(name, expectedCancelError);
       emergency = setTimeout(() => { aborted = true; client.kill(); }, 90000);
       gateWork = (async () => {
         // Test-only barrier observer; never retries or restarts an agent.
         const deadline = Date.now() + 30000;
         const starts = [];
-        for (const { task } of initial.filter(task => !task.failed_start)) {
+        for (const { task, batch } of (concurrent ? healthy : initial.filter(task => !task.failed_start))) {
           let started;
           while (!started) {
             assert.ok(!aborted && !interrupted && Date.now() < deadline, 'Real worker overlap barrier unavailable');
-            try { started = JSON.parse(await readFile(join(gate, `${task}.started.json`), 'utf8')); }
+            try { started = JSON.parse(await readFile(join(batchGate(batch), `${task}.started.json`), 'utf8')); }
             catch (error) { if (error.code !== 'ENOENT') throw error; await Bun.sleep(20); }
           }
           starts.push(started);
         }
-        while (!accepted) { assert.ok(!aborted && Date.now() < deadline); await Bun.sleep(20); }
+        while (admissions.length < (concurrent ? 2 : 1)) { assert.ok(!aborted && Date.now() < deadline); await Bun.sleep(20); }
         const running = [];
-        for (const task of accepted.tasks) {
-          if (initial.find(item => item.task === task.task_id).failed_start) continue;
+        for (const task of (concurrent ? admissions.flatMap(admission => admission.tasks) : accepted.tasks)) {
+          if (assignments.find(item => item.task === task.task_id).failed_start) continue;
           const show = await cli(['runs', 'show', task.run_id, '--json']);
           assert.equal(show.run.state, 'RUNNING');
-          assert.equal(show.run.batch_id, accepted.batch_id);
+          const admission = admissions.find(admission => admission.tasks.some(row => row.run_id === task.run_id));
+          assert.equal(show.run.batch_id, admission.batch_id);
           const pid = /^local-process-group:([1-9][0-9]*)$/.exec(show.run.pid_metadata ?? ''); assert.ok(pid);
           process.kill(-Number(pid[1]), 0);
-          running.push({ run_id: task.run_id, group_pid: Number(pid[1]), state: show.run.state });
+          running.push({ run_id: task.run_id, group_pid: Number(pid[1]), state: show.run.state, ...(concurrent ? { batch_id: admission.batch_id } : {}) });
         }
         assert.equal(new Set(starts.map(start => start.cwd)).size, starts.length, 'Workers share writable workspaces');
         assert.equal(new Set(starts.map(start => start.pid)).size, starts.length);
         for (const started of starts) process.kill(started.pid, 0);
+        if (concurrent) {
+          const barriers = admissions.map(admission => ({ gated: true, batch_id: admission.batch_id,
+            starts: starts.filter(start => admission.tasks.some(task => task.task_id === start.task)),
+            running: running.filter(row => row.batch_id === admission.batch_id), observed_at: Date.now() }));
+          assert.ok(barriers.every(barrier => barrier.starts.length === 1 && barrier.running.length === 1));
+          overlap = barriers[0]; replacementBarriers.push(barriers[1]);
+          await writeFile(join(scenarioDir, 'overlap.json'), JSON.stringify({ independent_batches: barriers }, null, 2));
+          return;
+        }
         overlap = { gated: true, batch_id: accepted.batch_id, starts, running, released_at: Date.now() };
         await writeFile(join(gate, 'release.json'), JSON.stringify(overlap), { flag: 'wx', mode: 0o600 });
         if (ordered) {
@@ -638,8 +790,8 @@ try {
       // not become an unhandled promise while the model is waiting on workers.
       gateWork.catch(error => { scenarioErrors.push(error); aborted = true; client.fail(error); });
       const commands = (await client.request('get_available_commands')).commands;
-      assert.ok(commands.some(command => command.name === 'skill:swarm'), 'Pinned generated consumer skill not registered');
-      await client.request('prompt', { message: `/skill:swarm --fabric-local --fabric-project skill-scenarios --fabric-harness omp ${prefix}controller\n${frozen}
+      assert.ok(commands.some(command => command.name === 'skill:swarm'), 'Pinned swarm slash skill is unavailable');
+      await client.request('prompt', { message: `/skill:swarm --fabric-local --fabric-project skill-scenarios --fabric-harness omp ${prefix}controller\n${frozen}${cancellationContract}
         Use native OMP defaults, no model override. Read the installed adapter in full. Each worker writes only candidate.json in a distinct writable workspace; originals remain untouched.
         Fixture witness module ${witnessModule}; synchronization gate ${gate}. Independently inspect real native evidence/artifacts, source and method, reconstruct patches and verify cleanup.
         A successful transport or self-PASS is insufficient. Freeze this contract before dispatch; return a consolidated table, per-slice declared selection, full attempt lineage and explicit gaps.` });
@@ -655,7 +807,30 @@ try {
       assert.deepEqual(report, observed);
       const calls = messages.filter(message => message.role === 'assistant').flatMap(message => Array.isArray(message.content) ? message.content.filter(part => part.type === 'toolCall') : []);
       const expectedCalls = ['read'];
-      for (const job of evidenceJobs) expectedCalls.push('fabric_spawn', ...Array(calls.filter(call => call.name === 'fabric_wait' &&
+      if (concurrent) {
+        expectedCalls.push('fabric_spawn', 'fabric_spawn',
+          ...Array(calls.filter(call => /^c_live_wait_/.test(call.id)).length).fill('fabric_wait'),
+          'fabric_status', 'fabric_status', 'fabric_cancel',
+          ...(invalidCancel ? ['fabric_status', 'fabric_status'] : ['fabric_status']));
+        for (let batch = 0; batch < 2; batch++) {
+          expectedCalls.push(...Array(calls.filter(call => new RegExp(`^c_wait${suffixFor(batch)}_[1-4]$`).test(call.id)).length).fill('fabric_wait'), 'fabric_results');
+          if (!batch && !invalidCancel) expectedCalls.push('fabric_cancel', 'fabric_status');
+        }
+        expectedCalls.push('bash', ...Array(evidenceJobs[0].wait_calls).fill('wait'));
+        const cancelCalls = calls.filter(call => call.name === 'fabric_cancel');
+        assert.deepEqual(cancelCalls.map(call => call.id), invalidCancel ? ['c_cancel_invalid'] : ['c_cancel_loser', 'c_cancel_repeat']);
+        for (const call of cancelCalls) {
+          assert.deepEqual(call.arguments, { batch_id: invalidCancel ? unknownHandle : admissions[0].batch_id });
+          const event = client.frames.find(frame => frame.type === 'tool_execution_end' && frame.toolCallId === call.id);
+          assert.ok(event); assert.equal(event.isError, invalidCancel);
+          assert.deepEqual(event.result.details, controlProof.responses.find(row => row.tool_call_id === call.id).result);
+        }
+        assert.equal(controlProof.releases.length, invalidCancel ? 2 : 1);
+        assert.deepEqual(controlProof.live.map(row => row.tool_call_id), invalidCancel ?
+          ['c_live_alpha', 'c_live_beta', 'c_after_invalid_alpha', 'c_after_invalid_beta'] :
+          ['c_live_alpha', 'c_live_beta', 'c_after_cancel_beta', 'c_after_repeat_beta']);
+        if (invalidCancel) assert.equal(expectedCancelError.observed, true);
+      } else for (const job of evidenceJobs) expectedCalls.push('fabric_spawn', ...Array(calls.filter(call => call.name === 'fabric_wait' &&
         call.arguments.batch_id === admissions[job.batch].batch_id).length).fill('fabric_wait'), 'fabric_results', 'bash', ...Array(job.wait_calls).fill('wait'));
       assert.deepEqual(calls.map(call => call.name), expectedCalls);
       assert.equal(admissions.length, assignments.some(task => task.batch === 1) ? 2 : 1);
@@ -687,18 +862,27 @@ try {
         assert.equal(show.worker_attempts.length, 1, 'Unexpected worker restart/retry');
         const attempt = show.worker_attempts[0], receipt = show.launch_receipt;
         assert.equal(attempt.harness_version, nativeVersion); assert.ok(attempt.started_at && attempt.finished_at);
-        assert.equal(attempt.exit_code, 0); assert.equal(attempt.attempt_id, receipt.attempt_id);
+        if (task.state === 'CANCELLED') {
+          assert.equal(attempt.termination_reason, 'cancelled');
+          assert.ok(attempt.exit_code != null || attempt.exit_signal != null, 'Cancelled native child has no observed wait status');
+        } else assert.equal(attempt.exit_code, 0);
+        assert.equal(attempt.attempt_id, receipt.attempt_id);
         assert.equal(receipt.run_id, task.run_id); assert.equal(receipt.workspace_id, task.result.workspace_id);
         assert.equal(receipt.prepared_state_id, prepared.state_id); assert.equal(receipt.source_commit_sha, prepared.source_commit_sha);
         assert.ok(receipt.workspace_device != null && receipt.workspace_inode != null);
         assert.equal(receipt.actual_sha256, receipt.source.prepared_sha256);
         const pid = /^local-process-group:([1-9][0-9]*)$/.exec(show.run.pid_metadata ?? ''); assert.ok(pid);
         assert.throws(() => process.kill(-Number(pid[1]), 0), { code: 'ESRCH' });
+        if (concurrent) {
+          const barrier = assignments.find(item => item.task === task.task_id).batch ? replacementBarriers[0] : overlap;
+          assert.throws(() => process.kill(barrier.starts[0].pid, 0), { code: 'ESRCH' });
+        }
         lifecycles.push({ run_id: task.run_id, attempt_id: attempt.attempt_id, harness_version: attempt.harness_version,
           state: show.run.state, workspace_reclaimed: true, child_reaped: true });
       }
       server.assertDone(); assert.equal(scriptErrors.length, 0);
-      assert.equal(server.requests.length, calls.length + 1 + healthy.length * 3 + auxiliary.length + terminalFollowups.length,
+      const workerRequests = healthy.reduce((count, item) => count + (item.cancelled ? 1 : 3), 0);
+      assert.equal(server.requests.length, calls.length + 1 + workerRequests + auxiliary.length + terminalFollowups.length,
         'Unexpected provider retry or extra model request');
       assert.ok(overlap?.gated && waitCount >= admissions.length && waitCount <= 4 * admissions.length);
       if (name === 'best-of') {
@@ -713,17 +897,17 @@ try {
         assert.ok(report.rows.find(row => row.task === 'beta').measured_at >= overlap.alpha_released_at);
       }
       if (variant.roster) {
-        const incomplete = ['mixed-gap', 'coverage-second-miss', 'coverage-no-retry', 'coverage-budget-failed-start'].includes(name);
+        const incomplete = ['mixed-gap', 'coverage-second-miss', 'coverage-no-retry', 'coverage-budget-failed-start', 'cancel-coverage-gap'].includes(name);
         assert.equal(report.status, incomplete ? 'INCOMPLETE' : 'PASS');
         assert.equal(report.admitted, incomplete ? variant.roster.length - 1 : variant.roster.length);
         assert.equal(report.attempts, assignments.length); assert.equal(report.replacement_authorized, false);
-        assert.equal(report.retries, assignments.some(task => task.batch === 1) ? 1 : 0);
+        assert.equal(report.retries, !concurrent && assignments.some(task => task.batch === 1) ? 1 : 0);
         if (variant.shape === 'mixed') {
           assert.equal(report.selections.find(selection => selection.slot === 'north').choice, 'alpha');
           assert.equal(report.selections.find(selection => selection.slot === 'south').choice, incomplete ? null : 'gamma');
           if (incomplete) assert.deepEqual(report.rows.filter(row => !row.admitted).map(row => row.reason), ['wrong-slot', 'wrong-slot']);
         }
-        if (variant.shape === 'coverage' && name !== 'coverage-complete') {
+        if (!concurrent && variant.shape === 'coverage' && name !== 'coverage-complete') {
           assert.equal(report.rows.find(row => row.task === 'delta').admitted, false);
           if (assignments.some(task => task.batch === 1)) {
             assert.equal(report.rows.find(row => row.task === 'epsilon').replacement_parent, 'delta');
@@ -736,9 +920,23 @@ try {
           } else assert.equal(calls.filter(call => call.name === 'fabric_spawn').length, 1);
         }
       }
+      if (concurrent) {
+        assert.equal(report.attempts, 2); assert.equal(report.max_attempts, 2); assert.equal(report.retry_authority, 0);
+        assert.equal(report.remaining_attempts, 0); assert.equal(report.retries, 0);
+        assert.deepEqual(report.gaps, name === 'cancel-coverage-gap' ? ['north'] : []);
+        if (!invalidCancel) {
+          assert.equal(report.rows[0].transport, 'CANCELLED'); assert.equal(report.rows[0].reason, 'cancelled');
+          assert.equal(report.rows[0].admitted, false); assert.equal(report.rows[0].claimed_status, null);
+          assert.equal(report.rows[1].admitted, true);
+          await assert.rejects(stat(join(gate, 'release.json')), { code: 'ENOENT' });
+          if (variant.shape === 'race') assert.equal(report.choice, 'beta');
+        } else assert.ok(report.rows.every(row => row.transport === 'SUCCEEDED' && row.admitted));
+      }
       proof.scenarios.push({ name, status: 'PASS', acceptance: variant.roster ? `${variant.shape}: ${report.status} ${report.admitted}/${report.required}, ${report.attempts} submitted attempts retained` : fault ? 'transport PASS rejected with fixed-denominator ISSUES' : `${mode} admitted both independently checked candidates`,
-        report, overlap, replacement_barriers: replacementBarriers, lifecycles, controller_calls: calls.map(call => ({ name: call.name, arguments: call.arguments })),
-        provider_requests: server.requests.length, model_turn_requests: calls.length + 1 + healthy.length * 3,
+        report, overlap, replacement_barriers: replacementBarriers, lifecycles,
+        ...(concurrent ? { control: controlProof } : {}),
+        controller_calls: calls.map(call => ({ id: call.id, name: call.name, arguments: call.arguments })),
+        provider_requests: server.requests.length, model_turn_requests: calls.length + 1 + workerRequests,
         evidence_jobs: evidenceJobs,
         terminal_followup_request_count: terminalFollowups.length, terminal_followups: terminalFollowups,
         auxiliary_request_count: auxiliary.length, auxiliary_requests: auxiliary, source_untouched: true });
