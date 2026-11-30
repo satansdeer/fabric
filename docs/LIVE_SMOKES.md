@@ -77,6 +77,10 @@ workers with scripted model responses:
 bun integrations/omp/skill-scenarios.mjs /absolute/path/to/fabric /absolute/path/to/omp /absolute/path/to/reference-plugin /absolute/path/to/om-pstack
 ```
 
+The twelve cases cover race rules, mixed-slice gaps, four-slot coverage, bounded
+replacement and actual pre-native failed starts counted across batches. Required
+coverage stays fixed even when a candidate fails or duplicates another slot.
+
 This is a deterministic integration gate, not a claim that a real model chooses
 the right skill, ranking or tool. It does not replace the native worker wire
 checks above or authorized live-provider acceptance.

@@ -16,7 +16,7 @@ await writeFile(join(options.gate, `${options.task}.started.json`), JSON.stringi
 // Fixture synchronization, not an agent retry/restart policy. Both real bash tools
 // must reach this barrier before the observer permits either measurement.
 const deadline = Date.now() + 30000;
-let release;
+let release, terminalPredecessor;
 while (!release) {
   assert.ok(Date.now() < deadline, 'Fixture measurement barrier timed out');
   try { release = JSON.parse(await readFile(join(options.gate, 'release.json'), 'utf8')); }
@@ -25,7 +25,10 @@ while (!release) {
 if (options.hold) {
   while (true) {
     assert.ok(Date.now() < deadline, 'Fixture completion-order barrier timed out');
-    try { await readFile(join(options.gate, 'alpha-continue.json')); break; }
+    try {
+      terminalPredecessor = JSON.parse(await readFile(join(options.gate, `${options.task}-continue.json`), 'utf8')).predecessor;
+      break;
+    }
     catch (error) { if (error.code !== 'ENOENT') throw error; await Bun.sleep(20); }
   }
 }
@@ -37,6 +40,8 @@ for (const path of ['omp/skills/swarm/SKILL.md', 'omp/docs/harness/omp.md', 'ada
   files[path] = createHash('sha256').update(await readFile(join(options.consumer, path))).digest('hex');
 }
 const witness = { task: options.task, source_sha: await git(process.cwd()), consumer_sha: await git(options.consumer), files,
+  ...(options.slot ? { slot: options.slot, original_task: options.original_task, replacement_parent: options.replacement_parent ?? null,
+    attempt: options.attempt, terminal_predecessor: terminalPredecessor ?? null } : {}),
   method: options.reverse ? 'sum/reverse-file-order/2' : 'sum/file-order/2', sample_unit: 'one integer line', sample_count: ordered.length,
   samples: ordered, value: ordered.reduce((sum, value) => sum + value, 0), pid: process.pid, cwd: process.cwd(),
   started_at: started.started_at, released_at: release.released_at, measured_at: Date.now() };

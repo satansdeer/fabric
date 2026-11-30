@@ -51,15 +51,25 @@ credentials, proxy, history or provider fallback. A watchdog expiry fails the
 check; it is not an automatic worker restart policy. Share concise proof, not
 native transcripts or configuration databases.
 
-### First executable slice
+### Executable swarm scenarios
 
-The runner covers rank-all, best-of and successful transports containing rejected
-source/method evidence. It must establish actual skill expansion and adapter read,
-typed Fabric tool calls, overlapping native workers, independent artifact checks,
-fixed race criteria and retained rejected candidates. The declared optimum must
-not be selected merely because it finished first. Owned workers/workspaces must
-be cleaned up and the source checkout preserved. Only a zero exit establishes a
-pass for this slice; it does not accept the pending matrix below.
+The runner exercises the following twelve scenarios through actual skill
+expansion, adapter reads, typed Fabric tools and native workers:
+
+| Scenarios | Required evidence |
+|---|---|
+| `rank-all`, `best-of` | Inspect every admitted candidate; rank by the frozen criterion, not completion order. |
+| `rejected-method`, `rejected-source` | Successful transport and self-reported PASS cannot admit mismatched evidence. |
+| `first-pass` | The fastest terminal result is invalid; select a later independently valid result. |
+| `mixed-complete`, `mixed-gap` | Apply the declared race rule within each slice; duplicates cannot fill a missing required slice. |
+| `coverage-complete`, `coverage-replacement` | Freeze four slots; fill all four with independently valid evidence, retaining a rejected attempt when one authorized replacement repairs it. |
+| `coverage-second-miss`, `coverage-no-retry` | Retain the four-slot denominator and explicit INCOMPLETE when retry authority is exhausted or absent. |
+| `coverage-budget-failed-start` | Real pre-native storage-admission failures consume the same total submitted-attempt budget across batches; exhaustion prevents another dispatch. |
+
+Owned runs must terminate, launched workers must be reclaimed and the source
+checkout must remain unchanged. Failed starts must retain their actual error
+without inventing a native launch or workspace. Only a zero runner exit establishes
+a pass for these cases; it does not accept the rest of the matrix below.
 
 The earlier `scripted-provider-smoke.mjs` remains the focused native-wire check
 for text, tool continuation, API failure, incomplete stream and cancellation. It
@@ -68,10 +78,10 @@ does not by itself accept a skill workflow.
 ## Scenario matrix
 
 The [existing RT01–RT18 ledger](https://github.com/satansdeer/om-pstack/issues/1#issuecomment-7088462949)
-retains its historical pins and accepted scope. The following are new executable
+retains its historical pins and accepted scope. The following are executable
 scenario obligations at the pin above, not a reset or automatic promotion of
-historical evidence. Except for the first slice, these scenarios are **pending**.
-Implement in the dependency order shown, with success and adverse cases together.
+historical evidence. The twelve cases above cover the listed swarm behaviors;
+other variants remain **pending**, in the dependency order shown.
 
 Source notation, relative to the consumer checkout:
 
@@ -85,8 +95,8 @@ Source notation, relative to the consumer checkout:
 |---|---|---|---|
 | Prerequisite — RT01 routes | `A`, `S/swarm` | Ordinary swarm uses native `task`; explicit `--fabric-local --fabric-project … --fabric-harness …` uses Fabric only. Required typed tools and READY source are present. | Missing tools, ambiguous project, stale base or unsupported required placement block before allocation; no implicit prepare or config mutation. First slice exercises the explicit route, not every admission failure. |
 | Prerequisite — RT02 overlap | `S/swarm`, `poteto-mode/worker.md` | Native workers overlap and independently write the same relative filename in distinct workspaces. | Serial execution/shared writable directory fails; base stays unchanged. API promise gates provide causal overlap evidence, not timing guesses. |
-| 1 — RT04 race rules | `S/swarm`, `A` | Rank-all reads and ranks every admitted comparable candidate; best-of selects the predeclared optimum, not earliest completion. | Retain rejected/missing/dropout candidates. Pending extension: first-pass ignores fastest invalid exit; mixed mode still requires every coverage slice. No scripted-model judgment claim. |
-| 2 — RT03 coverage | `S/swarm` | Frozen four-slot roster; independently valid evidence fills each assigned slot. One authorized replacement can repair a gap. | Duplicate slot cannot fill another; N−1 never reduces denominator. Second miss, zero retries or total-attempt exhaustion retains INCOMPLETE. Count failed starts across batches; no budget reset or nested fanout. |
+| 1 — RT04 race rules | `S/swarm`, `A` | Rank-all reads and ranks every admitted comparable candidate; best-of selects the predeclared optimum, not earliest completion. First-pass ignores the fastest invalid exit. | Mixed mode still requires every coverage slice; duplicate winners cannot hide a gap. Retain rejected candidates. No scripted-model judgment claim; other dropout variants remain pending. |
+| 2 — RT03 coverage | `S/swarm` | Frozen four-slot roster; independently valid evidence fills each assigned slot. One authorized replacement can repair a gap. | Duplicate slot cannot fill another; N−1 never reduces denominator. Second miss, zero retries or total-attempt exhaustion retains INCOMPLETE. Real pre-native failed starts count across batches; no budget reset or nested fanout. |
 | 2 — RT09 provenance/method | `S/swarm`, `A`, `scripts/witness.py`, `README.md` | Requested and independently observed full source SHAs agree; sample count, unit and order actually match the prescribed method. | Reject wrong/short/missing SHA, substituted plugin/upstream identity, wrong count/order or self-report-only proof despite exit zero. First slice covers wrong source/method; remaining variants and full argv witness are pending. |
 | 2 — RT10 outcomes/evidence | `S/swarm`, `A` | Preserve PASS/ISSUES/BLOCKED, failed start, nonzero exit and cancellation; verify artifact bytes/hash, patch restore, base and reclaim. | Missing/truncated evidence cannot pass. Attempt lineage survives retry. Existing worker-wire smoke covers some lifecycle paths, not this entire consumer contract. Attempt budgets are not billing enforcement. |
 | 3 — RT06 useful controller work | `S/swarm`, `P/autopilot-full`, `A` | Save early handles; while workers are gated the controller performs an independent real check, then consumes results. | Blocking spawn, polling-only controller work or obeying progress as instructions fails. `triggerTurn:false` progress is not future idle wake. |

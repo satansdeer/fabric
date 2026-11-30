@@ -139,7 +139,7 @@ jobs:
           path: .ci/skill-consumer
           persist-credentials: false
       - name: Skill-derived scenarios through native OMP and real Fabric workers
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: >-
           bun integrations/omp/skill-scenarios.mjs
           "$GITHUB_WORKSPACE/target/debug/fabric"
