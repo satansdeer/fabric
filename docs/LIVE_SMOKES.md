@@ -67,6 +67,20 @@ directory. Share concise proof, not native transcripts, auth DBs or config files
 The server is loopback-only with no forwarding and bounded requests/responses.
 Run its provider-free regression with `node scripts/test-scripted-provider.mjs`.
 
+### Skill-derived controller scenarios
+
+[Skill acceptance](SKILL_SCENARIOS.md) loads the pinned external consumer's actual
+`swarm` skill in a native OMP controller and drives real Fabric tools and native
+workers with scripted model responses:
+
+```sh
+bun integrations/omp/skill-scenarios.mjs /absolute/path/to/fabric /absolute/path/to/omp /absolute/path/to/reference-plugin /absolute/path/to/om-pstack
+```
+
+This is a deterministic integration gate, not a claim that a real model chooses
+the right skill, ranking or tool. It does not replace the native worker wire
+checks above or authorized live-provider acceptance.
+
 ### Codex Responses and Claude Messages
 
 Separate native runners exercise the same five scenarios; an OMP result never
