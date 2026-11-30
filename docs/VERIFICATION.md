@@ -12,6 +12,12 @@
 
 No cloud readiness or full model-driven skill-routing claim is made. Later sections preserve historical verification records; their counts and blockers are not current release gates.
 
+[Skill-derived acceptance scenarios](SKILL_SCENARIOS.md) add a separate
+deterministic gate: a real native controller, external consumer skill and real
+Fabric workers, with only the model API scripted. Passing that gate does not
+promote model judgment, live-provider authentication or cloud isolation to
+`LIVE_VERIFIED`. Historical evidence retains its original source pin and scope.
+
 ## Issue 7: reachable distribution
 
 The source installer and optional launcher consume the existing public v0.1.2

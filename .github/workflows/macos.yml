@@ -131,6 +131,21 @@ jobs:
           "$GITHUB_WORKSPACE/target/debug/fabric"
           "$RUNNER_TEMP/omp-19.1.1"
           "$GITHUB_WORKSPACE/target/release/fabric-reference-harnesses"
+      - name: Checkout pinned skill acceptance consumer
+        uses: actions/checkout@v4
+        with:
+          repository: satansdeer/om-pstack
+          ref: 14f970ff43b84582156a252dfeafb2009098d6ee
+          path: .ci/skill-consumer
+          persist-credentials: false
+      - name: Skill-derived scenarios through native OMP and real Fabric workers
+        timeout-minutes: 5
+        run: >-
+          bun integrations/omp/skill-scenarios.mjs
+          "$GITHUB_WORKSPACE/target/debug/fabric"
+          "$RUNNER_TEMP/omp-19.1.1"
+          "$GITHUB_WORKSPACE/target/release/fabric-reference-harnesses"
+          "$GITHUB_WORKSPACE/.ci/skill-consumer"
       - name: Real native Codex Responses with scripted local model API
         timeout-minutes: 10
         shell: bash
